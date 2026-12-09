@@ -1,0 +1,30 @@
+[project]
+name = "trace-rlvr"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Bikram", email = "bikimj03@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.14.4",
+    "pytest>=9.2.0",
+]
+
+[project.scripts]
+trace-rlvr = "trace_rlvr:main"
+
+[project.optional-dependencies]
+train = [
+    "accelerate>=1.16.0",
+    "datasets>=5.2.0",
+    "peft>=0.22.0",
+    "torch>=2.15.0",
+    "transformers>=5.27.0",
+    "trl>=1.19.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
