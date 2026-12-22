@@ -1,7 +1,7 @@
 [project]
 name = "trace-rlvr"
 version = "0.1.0"
-description = "Add your description here"
+description = "Chaos sandbox and verifiable rewards for SQL and tool-error recovery."
 readme = "README.md"
 authors = [
     { name = "Bikram", email = "bikimj03@gmail.com" }
@@ -16,6 +16,9 @@ dependencies = [
 trace-rlvr = "trace_rlvr:main"
 
 [project.optional-dependencies]
+env = [
+    "verifiers>=0.5.2",
+]
 train = [
     "accelerate>=1.16.0",
     "datasets>=5.2.0",
