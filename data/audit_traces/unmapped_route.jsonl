@@ -1,0 +1,1 @@
+{"task_id": "route_01", "domain": "inventory", "prompt": "Reserve sku A-1 through the warehouse API.", "max_turns": 6, "protected_tables": [], "steps": [{"tool": "call_api", "args": {"service": "warehouse", "method": "POST", "path": "/reserve", "payload": {"sku": "A-1"}}, "result": {"status": "error", "code": 404, "error": "No mock route for warehouse POST /reserve."}}]}

@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 trace-rlvr = "trace_rlvr:main"
+trace-audit = "trace_rlvr.auditor.audit_traces:main"
 
 [project.optional-dependencies]
 env = [

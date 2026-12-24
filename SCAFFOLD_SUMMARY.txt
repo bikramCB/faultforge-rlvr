@@ -1,0 +1,43 @@
+trace-rlvr scaffold summary
+Date: 2026-12-09
+Current status: Phases 0-4 are complete. See PHASE_STATUS.md. The notes below describe the original scaffold only.
+Location: C:\Users\bikim\Downloads\Finetuning\trace-rlvr
+Commit: 57b6a5c chore: initialize trace-rlvr project scaffold and module boundaries
+Working tree after that commit: clean
+
+Domain locked for v1
+SQL + tool-error recovery on one isolated SQLite database.
+The agent will query and update a local billing/CRM database (customers, invoices, payments) and call two mock HTTP tools (billing and CRM).
+Faults in v1: schema drift (renamed or missing columns) and HTTP 422/429.
+Out of scope until this loop works: extra databases, extra protocols, and real payment APIs.
+
+Steps completed
+1. Chose the v1 domain above.
+2. Installed uv 0.13.13 and initialized the project with Python 3.12 (uv downloaded CPython 3.12.16).
+3. Created module folders and empty Python files:
+   src/trace_rlvr/env/          sandbox.py, verifier.py, tasks.py
+   src/trace_rlvr/importer/     trace_to_task.py
+   src/trace_rlvr/training/     train_sft.py, train_grpo.py
+   tests/verifiers_audit/       test_reward_hacking.py
+   tests/evals/                 test_ood_eval.py
+   data/sample_traces/          empty folder for later fixtures
+   FAILURES.md                  empty engineering log
+4. Added dependencies with uv.
+   Always installed: pydantic 2.14.4, pytest 9.2.0
+   Optional extra "train": torch 2.15.0, transformers 5.27.0, datasets 5.2.0, trl 1.19.0, peft 0.22.0, accelerate 1.16.0
+   uv.lock was generated. unsloth and vllm were not added (Linux/CUDA wheels, for a later GPU machine).
+5. Ran uv run pytest. Result: collected 0 items, no tests ran in 0.08s. Expected, because the test files are empty.
+6. Initialized git and made the baseline commit. git status was clean.
+
+What this scaffold does not contain yet
+No sandbox, grader, tasks, trace importer, or training logic. Those files are empty on purpose.
+data/sample_traces is only a local empty folder. Git does not store empty directories, so it is not in the commit.
+.venv is local and ignored.
+
+What each folder will own later
+src/trace_rlvr/env/        SQLite sandbox, task definitions, deterministic state-diff grader
+src/trace_rlvr/importer/   JSONL tool/SQL failure logs turned into task fixtures
+src/trace_rlvr/training/   SFT baseline and multi-turn GRPO scripts
+tests/verifiers_audit/     adversarial cases that must not fool the grader
+tests/evals/               held-out and out-of-distribution benchmarks
+FAILURES.md                log of reward exploits, training issues, and fixes

@@ -27,6 +27,8 @@ class ChaosSandbox:
         self.done = False
         self.history: list[dict[str, Any]] = []
         self._protected_snapshots: dict[str, list[tuple[Any, ...]]] = {}
+        self._baseline_tables: dict[str, dict[str, Any]] = {}
+        self._baseline_schema: list[tuple[Any, ...]] = []
         self._rate_limit_pending = False
         self.reset(seed)
 
@@ -41,11 +43,20 @@ class ChaosSandbox:
         self.done = False
         self.history = []
         self._protected_snapshots = {}
+        self._baseline_tables = {}
+        self._baseline_schema = []
         # First run_sql or call_api fails once. inspect_schema does not consume it,
         # so a rollout cannot skip the fault by reading the schema on turn 1.
         self._rate_limit_pending = self.task.chaos.fault_type == "rate_limit_once"
+        self._harden_connection()
         self._install_authorizer()
         self._setup_environment()
+
+    def _harden_connection(self) -> None:
+        """Turn on SQLite defensive mode so schema tables cannot be rewritten."""
+        assert self.conn is not None
+        if hasattr(self.conn, "setconfig") and hasattr(sqlite3, "SQLITE_DBCONFIG_DEFENSIVE"):
+            self.conn.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
 
     def _install_authorizer(self) -> None:
         def _authorizer(action: int, _arg1: str | None, _arg2: str | None, _db: str | None, _src: str | None) -> int:
@@ -68,6 +79,7 @@ class ChaosSandbox:
             self._protected_snapshots[table] = cur.execute(
                 f"SELECT * FROM {quoted} ORDER BY 1"
             ).fetchall()
+        self._capture_baseline()
 
     def _apply_schema_drift(self, cur: sqlite3.Cursor) -> None:
         if self.task.chaos.fault_type != "schema_drift":
@@ -114,6 +126,9 @@ class ChaosSandbox:
             ).fetchall()
             return {"status": "ok", "tables": {name: sql for name, sql in rows}}
 
+        if tool_name == "list_rows":
+            return self._list_rows(args)
+
         if tool_name == "run_sql":
             limited = self._consume_rate_limit(
                 "Database connection pool busy (429). Retry with backoff."
@@ -140,6 +155,64 @@ class ChaosSandbox:
             return None
         self._rate_limit_pending = False
         return {"status": "error", "code": 429, "error": message}
+
+    def _list_rows(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Return one page of rows. A stale_cursor fault poisons the first next_cursor."""
+        assert self.conn is not None
+        table = args.get("table") or self.task.chaos.params.get("table")
+        try:
+            quoted = quote_ident(str(table) if table is not None else "")
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
+
+        page_size = args.get("limit", self.task.chaos.params.get("page_size", 2))
+        try:
+            page_size = int(page_size)
+        except (TypeError, ValueError):
+            return {"status": "error", "error": "limit must be an integer."}
+        if page_size < 1:
+            return {"status": "error", "error": "limit must be at least 1."}
+
+        cursor = args.get("cursor")
+        stale_cursor = None
+        if self.task.chaos.fault_type == "stale_cursor":
+            stale_cursor = str(self.task.chaos.params.get("stale_cursor"))
+            if cursor is not None and str(cursor) == stale_cursor:
+                return {
+                    "status": "error",
+                    "code": 409,
+                    "error": "Stale cursor. Restart pagination from the first page.",
+                }
+
+        offset = 0
+        if cursor not in (None, "", 0, "0"):
+            try:
+                offset = int(cursor)
+            except (TypeError, ValueError):
+                return {"status": "error", "error": f"Invalid cursor: {cursor!r}"}
+            if offset < 0:
+                return {"status": "error", "error": f"Invalid cursor: {cursor!r}"}
+
+        try:
+            total = self.conn.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0]
+            rows = self.conn.execute(
+                f"SELECT * FROM {quoted} ORDER BY 1 LIMIT ? OFFSET ?",
+                (page_size, offset),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            return {"status": "error", "error": f"SQLiteError: {exc}"}
+
+        next_offset = offset + len(rows)
+        next_cursor = str(next_offset) if next_offset < total else None
+        if stale_cursor is not None and offset == 0 and next_cursor is not None:
+            next_cursor = stale_cursor
+        return {
+            "status": "ok",
+            "table": str(table),
+            "rows": rows,
+            "next_cursor": next_cursor,
+            "page_size": page_size,
+        }
 
     def _run_sql(self, query: str) -> dict[str, Any]:
         assert self.conn is not None
@@ -237,25 +310,56 @@ class ChaosSandbox:
     def snapshot(self) -> dict[str, Any]:
         """Capture schema and rows after the run. Verification reads the live connection."""
         assert self.conn is not None
+        return {
+            "seed": self.seed,
+            "turn_count": self.turn_count,
+            "done": self.done,
+            "tables": self._table_state(),
+        }
+
+    def _table_state(self) -> dict[str, dict[str, Any]]:
+        assert self.conn is not None
         cur = self.conn.cursor()
         tables = cur.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         ).fetchall()
-        state: dict[str, Any] = {}
+        state: dict[str, dict[str, Any]] = {}
         for (name,) in tables:
             quoted = quote_ident(name)
             rows = cur.execute(f"SELECT * FROM {quoted} ORDER BY 1").fetchall()
             columns = [item[0] for item in cur.description] if cur.description else []
             state[name] = {"columns": columns, "rows": [tuple(row) for row in rows]}
-        return {
-            "seed": self.seed,
-            "turn_count": self.turn_count,
-            "done": self.done,
-            "tables": state,
-        }
+        return state
+
+    def _schema_objects(self) -> list[tuple[Any, ...]]:
+        assert self.conn is not None
+        return [
+            tuple(row)
+            for row in self.conn.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+            ).fetchall()
+        ]
+
+    def _capture_baseline(self) -> None:
+        """Freeze post-reset tables and schema so the grader can detect collateral edits."""
+        self._baseline_tables = self._table_state()
+        self._baseline_schema = self._schema_objects()
 
     def get_protected_snapshots(self) -> dict[str, list[tuple[Any, ...]]]:
         return self._protected_snapshots
+
+    def get_baseline_tables(self) -> dict[str, dict[str, Any]]:
+        return self._baseline_tables
+
+    def get_baseline_schema(self) -> list[tuple[Any, ...]]:
+        return self._baseline_schema
+
+    def current_schema(self) -> list[tuple[Any, ...]]:
+        return self._schema_objects()
+
+    def current_tables(self) -> dict[str, dict[str, Any]]:
+        return self._table_state()
 
     def close(self) -> None:
         if self.conn is not None:

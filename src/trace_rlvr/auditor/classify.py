@@ -37,7 +37,7 @@ class TraceAudit(BaseModel):
     failure_class: FailureClass
     solved: bool
     recovered: bool
-    reward: float
+    reward: float | None
     evidence: list[str] = Field(default_factory=list)
 
 

@@ -11,8 +11,8 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
-FaultType = Literal["none", "schema_drift", "rate_limit_once", "strict_payload"]
-ApiService = Literal["billing", "crm"]
+FaultType = Literal["none", "schema_drift", "rate_limit_once", "strict_payload", "stale_cursor"]
+ApiService = Literal["billing", "crm", "inventory"]
 ApiMethod = Literal["GET", "POST", "PATCH", "DELETE"]
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -32,10 +32,22 @@ class ChaosConfig(BaseModel):
     fault_type: FaultType = "none"
     # schema_drift: {"table", "old_col", "new_col"} or {"table", "drop_col"}
     # strict_payload: optional {"allowed_fields": ["customer_id", "amount_cents"]}
+    # stale_cursor: {"page_size": 2, "stale_cursor": "expired"} plus optional {"table"}
     params: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _check_fault_params(self) -> Self:
+        if self.fault_type == "stale_cursor":
+            page_size = self.params.get("page_size", 2)
+            stale_cursor = self.params.get("stale_cursor")
+            if not isinstance(page_size, int) or page_size < 1:
+                raise ValueError("stale_cursor params require integer page_size >= 1.")
+            if not isinstance(stale_cursor, str) or not stale_cursor:
+                raise ValueError("stale_cursor params require a non-empty stale_cursor.")
+            table = self.params.get("table")
+            if table is not None:
+                quote_ident(table)
+            return self
         if self.fault_type != "schema_drift":
             return self
         table = self.params.get("table")
@@ -58,7 +70,7 @@ class ChaosConfig(BaseModel):
 
 
 class ApiRoute(BaseModel):
-    """Mock billing or CRM endpoint.
+    """Mock billing, CRM, or inventory endpoint.
 
     A successful call runs ``effect_sql`` against the same SQLite database the
     verifier reads. Named parameters (``:customer_id``) bind from the payload,
@@ -92,7 +104,7 @@ class SandboxTask(BaseModel):
     expected_rows: list[tuple[Any, ...]]
     # Tables that must remain completely untouched.
     protected_tables: list[str] = Field(default_factory=list)
-    # Mock billing/CRM routes. Empty for SQL-only tasks.
+    # Mock billing/CRM/inventory routes. Empty for SQL-only tasks.
     api_routes: list[ApiRoute] = Field(default_factory=list)
     max_turns: int = 6
 

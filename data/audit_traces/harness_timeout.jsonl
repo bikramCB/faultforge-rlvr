@@ -1,0 +1,1 @@
+{"task_id": "timeout_01", "domain": "billing", "prompt": "Set invoice 1 amount_cents to 2500.", "max_turns": 6, "protected_tables": [], "steps": [{"tool": "run_sql", "args": {"query": "UPDATE invoices SET amount_cents = 2500 WHERE id = 1"}, "result": {"status": "error", "error": "Connection reset by peer: request timed out"}}]}

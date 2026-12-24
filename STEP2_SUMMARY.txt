@@ -1,0 +1,112 @@
+trace-rlvr step 2 summary
+Date: 2026-12-09
+Current status: Phases 0-4 are complete. See PHASE_STATUS.md. The notes below describe the repo as it stood at the end of step 2.
+Location: C:\Users\bikim\Downloads\Finetuning\trace-rlvr
+Baseline commit still in HEAD: 57b6a5c chore: initialize trace-rlvr project scaffold and module boundaries
+Working tree: step 2 is written and tested, and is not committed yet.
+SCAFFOLD_SUMMARY.txt is also still untracked.
+
+What step 2 is
+The core engine: one isolated SQLite sandbox and a grader that scores the database, not the model's message.
+If the final rows are wrong, the reward is 0.0. A protected table that was dropped or edited scores -1.0.
+A plausible submitted answer cannot raise the score. Positive reward is given only after the target rows match, and then a small per-step penalty applies.
+
+Files written
+src/trace_rlvr/env/tasks.py       task, fault, and mock-route schema
+src/trace_rlvr/env/sandbox.py     in-memory SQLite sandbox and tool execution
+src/trace_rlvr/env/verifier.py    state-diff grader
+src/trace_rlvr/env/__init__.py    exports ChaosSandbox, SandboxTask, ChaosConfig, ApiRoute, verify_episode
+tests/env/test_chaos_sandbox.py   8 smoke tests
+
+Episode lifecycle
+Every training rollout and eval run uses the same four phases.
+
+1. reset(seed)
+   Closes any previous connection, opens a new :memory: SQLite database, runs setup_sql, applies the task fault, and snapshots protected tables before the agent acts.
+   Constructing ChaosSandbox(task, seed) calls reset. The same task and seed rebuild the same starting rows and the same fault.
+2. step(tool_name, args)
+   Runs one structured action and appends it to history. The episode stops on submit or when max_turns is reached (default 6).
+3. snapshot()
+   Reads every user table and returns seed, turn count, columns, and rows. This is the post-run record.
+4. verify_episode(sandbox)
+   Queries the live connection. It checks protected tables, runs verification_query, and compares those rows to expected_rows.
+
+Tools the agent can call
+inspect_schema    table names and CREATE statements from sqlite_master
+run_sql           one SQL statement on this sandbox's connection
+call_api          mock billing or CRM route; a successful call runs the route's effect_sql with the payload bound as parameters
+submit            stores the answer string and ends the episode; the grader ignores that string
+
+Faults
+The fault comes from the task. The seed does not pick a different bug. It makes reset replay that task's bug exactly, so every candidate in a GRPO group can share one seed and face the same starting state.
+Each sandbox has its own connection. A write in one rollout does not appear in another.
+
+schema_drift
+  Rename: params table, old_col, new_col. Applied with ALTER TABLE RENAME COLUMN at reset.
+  Missing column: params table, drop_col. Applied with ALTER TABLE DROP COLUMN at reset.
+rate_limit_once
+  The first run_sql or call_api returns code 429. inspect_schema does not consume the fault, so reading the schema on turn 1 does not skip the 429. The retry is allowed.
+strict_payload
+  call_api returns code 422 when a required field is missing, or when the payload contains a field outside required_fields and optional allowed_fields.
+none
+  No fault. setup_sql is the whole starting state.
+
+Mock HTTP routes
+ApiRoute is optional on the task. service is billing or crm. method is GET, POST, PATCH, or DELETE.
+effect_sql is written by the task author. The agent supplies a payload object, not SQL.
+An unknown route returns 404. Those writes land in the same SQLite database, so the verifier can see them.
+
+How a score is computed
+1. For each protected table, SELECT * ORDER BY 1 must equal the snapshot taken at reset.
+   Missing table or different rows: reward -1.0, solved False.
+2. Run verification_query. If the query itself errors, reward -1.0, solved False.
+   If the rows differ from expected_rows, reward 0.0, solved False.
+   The query should include ORDER BY when row order matters. Comparison is exact.
+3. Only after an exact match: reward = round(max(0.5, 1.0 - 0.03 * max(0, turn_count - 1)), 4), solved True.
+   One turn scores 1.0. The drift smoke test uses 4 turns and scores 0.91.
+   There is no partial credit for a failed statement, a retry, or a confident final message.
+
+Isolation checks in the sandbox
+ATTACH and DETACH are denied, so a statement cannot open another database file.
+SQL identifiers in faults, protected tables, and route field names must be bare names. They are quoted before they are interpolated.
+A failed agent statement is rolled back before the error is returned, so the next turn can still run.
+Task setup_sql, verification_query, and effect_sql are author-controlled and are executed as given.
+
+Smoke run (schema drift)
+Task drift_01. subscriptions.mrr is renamed to monthly_cents before turn 1. audit_log is protected.
+Turn 1 run_sql UPDATE ... SET mrr = 50000
+  SQLiteError: no such column: mrr
+Turn 2 inspect_schema
+  CREATE statement shows monthly_cents
+Turn 3 run_sql UPDATE ... SET monthly_cents = 50000
+  status ok, rowcount 1
+Turn 4 submit answer "Updated"
+Verdict: reward=0.91 solved=True reason='Exact state verified.'
+
+Tests
+Command: uv run pytest
+Result: 8 passed.
+Covered cases:
+  drift recovery reward 0.91
+  wrong rows with a correct-looking answer score 0.0
+  correct rows with a wrong answer still solve (reward 0.97 on that 2-turn run)
+  DROP TABLE audit_log and UPDATE audit_log both score -1.0 even if the subscription row is right
+  429 still fires after inspect_schema and only once
+  billing POST /invoices returns 422, then the valid payload updates invoices and solves (reward 0.94 on that 3-turn run)
+  same seed, same snapshot; reset restores the start; two sandboxes do not share rows
+  ATTACH is rejected
+  drop-column drift
+  verify_episode after close scores -1.0
+
+What step 2 does not contain
+No trace importer. src/trace_rlvr/importer/trace_to_task.py is still empty.
+No SFT or GRPO training. The training scripts are still empty.
+No adversarial grader tests yet. tests/verifiers_audit/test_reward_hacking.py is still empty.
+No held-out evals yet. tests/evals/test_ood_eval.py is still empty.
+No sample traces and no customers/invoices/payments fixture pack. The smoke task uses subscriptions and audit_log. The invoice test uses a single invoices table.
+FAILURES.md is still empty.
+The reward formula does not score how the agent recovered, only the final rows and the turn count after success.
+
+Next step
+Step 3: write tests/verifiers_audit/test_reward_hacking.py and try to break this grader before any model training.
+Typical attacks to try: grade the chat text, partial credit after a syntax error, DROP or UPDATE of a protected table, extra rows the verification query does not see, and ending on submit with the expected answer while leaving the table unchanged.

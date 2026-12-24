@@ -1,5 +1,7 @@
 """Smoke tests for the step-2 sandbox and state-diff verifier."""
 
+import sqlite3
+
 from trace_rlvr.env.tasks import ApiRoute, ChaosConfig, SandboxTask
 from trace_rlvr.env.sandbox import ChaosSandbox
 from trace_rlvr.env.verifier import verify_episode
@@ -179,6 +181,21 @@ def test_attach_cannot_leave_the_memory_database() -> None:
     assert "not authorized" in result["error"]
 
 
+def test_defensive_mode_blocks_sqlite_master_writes() -> None:
+    sandbox = ChaosSandbox(_drift_task())
+    assert sandbox.conn is not None
+    assert sandbox.conn.getconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE) is True
+    sandbox.step("run_sql", {"query": "PRAGMA writable_schema=ON"})
+    result = sandbox.step(
+        "run_sql",
+        {"query": "UPDATE sqlite_master SET name = 'stolen' WHERE name = 'subscriptions'"},
+    )
+    assert result["status"] == "error"
+    assert "sqlite_master" in result["error"]
+    tables = sandbox.step("inspect_schema", {})
+    assert "subscriptions" in tables["tables"]
+
+
 def test_missing_column_drift_and_closed_sandbox() -> None:
     task = _drift_task().model_copy(
         update={
@@ -197,5 +214,6 @@ def test_missing_column_drift_and_closed_sandbox() -> None:
 
     sandbox.close()
     closed = verify_episode(sandbox)
-    assert closed.reward == -1.0
+    assert closed.reward is None
     assert closed.solved is False
+    assert "Ungradable" in closed.reason

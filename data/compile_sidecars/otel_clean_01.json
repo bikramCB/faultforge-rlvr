@@ -1,0 +1,15 @@
+{
+  "task_id": "otel_clean_01",
+  "domain": "billing",
+  "prompt": "Set invoice 1 amount_cents to 2500.",
+  "setup_sql": [
+    "CREATE TABLE invoices (id INT, amount_cents INT);",
+    "INSERT INTO invoices VALUES (1, 1000);"
+  ],
+  "chaos": {"fault_type": "none", "params": {}},
+  "verification_query": "SELECT id, amount_cents FROM invoices ORDER BY id;",
+  "expected_rows": [[1, 2500]],
+  "protected_tables": [],
+  "max_turns": 6,
+  "api_routes": []
+}
