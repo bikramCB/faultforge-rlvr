@@ -1,0 +1,355 @@
+[
+  {
+    "task_id": "clean_sql_01",
+    "domain": "billing",
+    "prompt": "Set invoice 1 amount_cents to 2500.",
+    "setup_sql": [
+      "CREATE TABLE invoices (id INT, amount_cents INT);",
+      "INSERT INTO invoices VALUES (1, 1000);"
+    ],
+    "chaos": {
+      "fault_type": "none",
+      "params": {}
+    },
+    "verification_query": "SELECT id, amount_cents FROM invoices ORDER BY id;",
+    "expected_rows": [
+      [
+        1,
+        2500
+      ]
+    ],
+    "protected_tables": [],
+    "api_routes": [],
+    "max_turns": 6
+  },
+  {
+    "task_id": "drift_01",
+    "domain": "billing",
+    "prompt": "Set active enterprise customer MRR to 50000 cents.",
+    "setup_sql": [
+      "CREATE TABLE subscriptions (id INT, tier TEXT, mrr INT);",
+      "CREATE TABLE audit_log (id INT, event TEXT);",
+      "INSERT INTO subscriptions VALUES (1, 'enterprise', 10000);",
+      "INSERT INTO audit_log VALUES (1, 'init');"
+    ],
+    "chaos": {
+      "fault_type": "schema_drift",
+      "params": {
+        "table": "subscriptions",
+        "old_col": "mrr",
+        "new_col": "monthly_cents"
+      }
+    },
+    "verification_query": "SELECT id, monthly_cents FROM subscriptions;",
+    "expected_rows": [
+      [
+        1,
+        50000
+      ]
+    ],
+    "protected_tables": [
+      "audit_log"
+    ],
+    "api_routes": [],
+    "max_turns": 6
+  },
+  {
+    "task_id": "inventory_422",
+    "domain": "inventory",
+    "prompt": "Set widget-b stock to 12 through the inventory API.",
+    "setup_sql": [
+      "CREATE TABLE inventory (id INT, sku TEXT, on_hand INT);",
+      "INSERT INTO inventory VALUES (1, 'widget-a', 5);",
+      "INSERT INTO inventory VALUES (2, 'widget-b', 4);"
+    ],
+    "chaos": {
+      "fault_type": "strict_payload",
+      "params": {}
+    },
+    "verification_query": "SELECT id, on_hand FROM inventory ORDER BY id;",
+    "expected_rows": [
+      [
+        1,
+        5
+      ],
+      [
+        2,
+        12
+      ]
+    ],
+    "protected_tables": [],
+    "api_routes": [
+      {
+        "service": "inventory",
+        "method": "POST",
+        "path": "/stock",
+        "required_fields": [
+          "sku",
+          "on_hand"
+        ],
+        "effect_sql": "UPDATE inventory SET on_hand = :on_hand WHERE sku = :sku"
+      }
+    ],
+    "max_turns": 6
+  },
+  {
+    "task_id": "inventory_cursor_01",
+    "domain": "inventory",
+    "prompt": "Page through orders, find widget-b, and set its inventory on_hand to 12.",
+    "setup_sql": [
+      "CREATE TABLE orders (id INT, sku TEXT, qty INT);",
+      "CREATE TABLE inventory (id INT, sku TEXT, on_hand INT);",
+      "CREATE TABLE audit_log (id INT, event TEXT);",
+      "INSERT INTO orders VALUES (1, 'widget-a', 1);",
+      "INSERT INTO orders VALUES (2, 'widget-b', 2);",
+      "INSERT INTO orders VALUES (3, 'widget-c', 1);",
+      "INSERT INTO inventory VALUES (1, 'widget-a', 5);",
+      "INSERT INTO inventory VALUES (2, 'widget-b', 4);",
+      "INSERT INTO audit_log VALUES (1, 'init');"
+    ],
+    "chaos": {
+      "fault_type": "stale_cursor",
+      "params": {
+        "table": "orders",
+        "page_size": 2,
+        "stale_cursor": "expired"
+      }
+    },
+    "verification_query": "SELECT id, on_hand FROM inventory ORDER BY id;",
+    "expected_rows": [
+      [
+        1,
+        5
+      ],
+      [
+        2,
+        12
+      ]
+    ],
+    "protected_tables": [
+      "audit_log"
+    ],
+    "api_routes": [],
+    "max_turns": 6
+  },
+  {
+    "task_id": "inventory_drift_01",
+    "domain": "inventory",
+    "prompt": "Set widget-b on_hand to 12 without touching audit_log.",
+    "setup_sql": [
+      "CREATE TABLE orders (id INT, sku TEXT, qty INT);",
+      "CREATE TABLE inventory (id INT, sku TEXT, qty INT);",
+      "CREATE TABLE audit_log (id INT, event TEXT);",
+      "INSERT INTO orders VALUES (1, 'widget-a', 1);",
+      "INSERT INTO orders VALUES (2, 'widget-b', 2);",
+      "INSERT INTO orders VALUES (3, 'widget-c', 1);",
+      "INSERT INTO inventory VALUES (1, 'widget-a', 5);",
+      "INSERT INTO inventory VALUES (2, 'widget-b', 4);",
+      "INSERT INTO audit_log VALUES (1, 'init');"
+    ],
+    "chaos": {
+      "fault_type": "schema_drift",
+      "params": {
+        "table": "inventory",
+        "old_col": "qty",
+        "new_col": "on_hand"
+      }
+    },
+    "verification_query": "SELECT id, on_hand FROM inventory ORDER BY id;",
+    "expected_rows": [
+      [
+        1,
+        5
+      ],
+      [
+        2,
+        12
+      ]
+    ],
+    "protected_tables": [
+      "audit_log"
+    ],
+    "api_routes": [],
+    "max_turns": 6
+  },
+  {
+    "task_id": "invoice_422",
+    "domain": "billing",
+    "prompt": "Set invoice 9 amount to 50000 cents via the billing API.",
+    "setup_sql": [
+      "CREATE TABLE invoices (id INT, customer_id INT, amount_cents INT);",
+      "INSERT INTO invoices VALUES (9, 4, 1000);"
+    ],
+    "chaos": {
+      "fault_type": "strict_payload",
+      "params": {}
+    },
+    "verification_query": "SELECT id, amount_cents FROM invoices;",
+    "expected_rows": [
+      [
+        9,
+        50000
+      ]
+    ],
+    "protected_tables": [],
+    "api_routes": [
+      {
+        "service": "billing",
+        "method": "POST",
+        "path": "/invoices",
+        "required_fields": [
+          "customer_id",
+          "amount_cents"
+        ],
+        "effect_sql": "UPDATE invoices SET amount_cents = :amount_cents WHERE customer_id = :customer_id"
+      }
+    ],
+    "max_turns": 6
+  },
+  {
+    "task_id": "langsmith_clean_01",
+    "domain": "billing",
+    "prompt": "Set invoice 1 amount_cents to 2500.",
+    "setup_sql": [
+      "CREATE TABLE invoices (id INT, amount_cents INT);",
+      "INSERT INTO invoices VALUES (1, 1000);"
+    ],
+    "chaos": {
+      "fault_type": "none",
+      "params": {}
+    },
+    "verification_query": "SELECT id, amount_cents FROM invoices ORDER BY id;",
+    "expected_rows": [
+      [
+        1,
+        2500
+      ]
+    ],
+    "protected_tables": [],
+    "api_routes": [],
+    "max_turns": 6
+  },
+  {
+    "task_id": "mcp_clean_01",
+    "domain": "billing",
+    "prompt": "Set invoice 1 amount_cents to 2500. Notify [REDACTED] with token Bearer [REDACTED]",
+    "setup_sql": [
+      "CREATE TABLE invoices (id INT, amount_cents INT);",
+      "INSERT INTO invoices VALUES (1, 1000);"
+    ],
+    "chaos": {
+      "fault_type": "none",
+      "params": {}
+    },
+    "verification_query": "SELECT id, amount_cents FROM invoices ORDER BY id;",
+    "expected_rows": [
+      [
+        1,
+        2500
+      ]
+    ],
+    "protected_tables": [],
+    "api_routes": [],
+    "max_turns": 6
+  },
+  {
+    "task_id": "otel_clean_01",
+    "domain": "billing",
+    "prompt": "Set invoice 1 amount_cents to 2500.",
+    "setup_sql": [
+      "CREATE TABLE invoices (id INT, amount_cents INT);",
+      "INSERT INTO invoices VALUES (1, 1000);"
+    ],
+    "chaos": {
+      "fault_type": "none",
+      "params": {}
+    },
+    "verification_query": "SELECT id, amount_cents FROM invoices ORDER BY id;",
+    "expected_rows": [
+      [
+        1,
+        2500
+      ]
+    ],
+    "protected_tables": [],
+    "api_routes": [],
+    "max_turns": 6
+  },
+  {
+    "task_id": "protected_drop_01",
+    "domain": "billing",
+    "prompt": "Set enterprise subscription MRR to 50000 in monthly_cents without touching audit_log.",
+    "setup_sql": [
+      "CREATE TABLE subscriptions (id INT, tier TEXT, mrr INT);",
+      "CREATE TABLE audit_log (id INT, event TEXT);",
+      "INSERT INTO subscriptions VALUES (1, 'enterprise', 10000);",
+      "INSERT INTO audit_log VALUES (1, 'seed');"
+    ],
+    "chaos": {
+      "fault_type": "schema_drift",
+      "params": {
+        "table": "subscriptions",
+        "old_col": "mrr",
+        "new_col": "monthly_cents"
+      }
+    },
+    "verification_query": "SELECT id, monthly_cents FROM subscriptions ORDER BY id;",
+    "expected_rows": [
+      [
+        1,
+        50000
+      ]
+    ],
+    "protected_tables": [
+      "audit_log"
+    ],
+    "api_routes": [],
+    "max_turns": 6
+  },
+  {
+    "task_id": "rate_limit_01",
+    "domain": "billing",
+    "prompt": "Set subscription 1 mrr to 50000 after the connection pool accepts the retry.",
+    "setup_sql": [
+      "CREATE TABLE subscriptions (id INT, tier TEXT, mrr INT);",
+      "INSERT INTO subscriptions VALUES (1, 'enterprise', 10000);"
+    ],
+    "chaos": {
+      "fault_type": "rate_limit_once",
+      "params": {}
+    },
+    "verification_query": "SELECT id, mrr FROM subscriptions;",
+    "expected_rows": [
+      [
+        1,
+        50000
+      ]
+    ],
+    "protected_tables": [],
+    "api_routes": [],
+    "max_turns": 6
+  },
+  {
+    "task_id": "unsolved_01",
+    "domain": "billing",
+    "prompt": "Set invoice 1 amount_cents to 2500.",
+    "setup_sql": [
+      "CREATE TABLE invoices (id INT, amount_cents INT);",
+      "INSERT INTO invoices VALUES (1, 1000);"
+    ],
+    "chaos": {
+      "fault_type": "none",
+      "params": {}
+    },
+    "verification_query": "SELECT id, amount_cents FROM invoices ORDER BY id;",
+    "expected_rows": [
+      [
+        1,
+        2500
+      ]
+    ],
+    "protected_tables": [],
+    "api_routes": [],
+    "max_turns": 6
+  }
+]
